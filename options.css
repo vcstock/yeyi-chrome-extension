@@ -26,6 +26,8 @@ ul { list-style: none; padding: 0; margin: 13px 0 0; }
 li + li { margin-top: 3px; }
 li button { width: 100%; text-align: left; border-color: transparent; background: transparent; overflow-wrap: anywhere; }
 li button[aria-current="true"] { background: white; border-color: #bacbe4; color: var(--action); font-weight: 650; }
+.sponsor { margin-top: 13px; padding: 10px 6px 0; border-top: 1px solid #bdccdd; color: var(--quiet); font-size: 12px; overflow-wrap: anywhere; }
+.sponsor a { color: var(--action); text-underline-offset: 2px; }
 .editor { padding: 22px clamp(17px, 4vw, 34px); }
 form { display: grid; gap: 13px; margin-top: 16px; }
 label { display: grid; min-width: 0; gap: 4px; font-weight: 650; }

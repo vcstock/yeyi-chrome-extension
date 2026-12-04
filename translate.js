@@ -193,7 +193,7 @@
     const matches = new Map();
     const seen = new Set();
     for (const entry of entries) {
-      const entryId = web ? entry?.id ?? entry?.number ?? entry?.index : entry?.id;
+      const entryId = web ? entry?.id ?? entry?.segment_id ?? entry?.segmentId ?? entry?.number ?? entry?.index : entry?.id;
       if (typeof entryId !== "number" && typeof entryId !== "string") continue;
       const id = Number(String(entryId).normalize("NFKC"));
       const segment = expected.get(id);
@@ -203,7 +203,7 @@
         continue;
       }
       seen.add(id);
-      const raw = web ? entry.text ?? entry.translation ?? entry.translated_text ?? entry.content : entry.text;
+      const raw = web ? entry.text ?? entry.translation ?? entry.translated_text ?? entry.translatedText ?? entry.content : entry.text;
       if (typeof raw !== "string" || !raw.trim() || raw.length > segment.text.length * 9 + 500) continue;
       const text = web ? raw.trim().replace(/[\[［]([~～][\s/／0-9０-９]+[~～])[\]］]/gu, (_, token) =>
         "[" + token.normalize("NFKC").replace(/\s/g, "") + "]") : raw.trim();
@@ -245,7 +245,7 @@
     let entry;
     for (const original of value.split(/\r?\n/)) {
       if (/^\s*(?:\x60{3}|~{3})/.test(original)) continue;
-      const line = original.trim().replace(/^(?:[-*]\s+|#{1,6}\s+)/, "").replace(/^\*\*/, "");
+      const line = original.trim().replace(/^(?:>\s*)+/, "").replace(/^(?:[-*]\s+|#{1,6}\s+)/, "").replace(/^\*\*/, "");
       const table = /^\|\s*([0-9０-９]+)\s*\|\s*(.+?)\s*\|$/u.exec(line);
       const label = /^(?:[\[［【(（]([0-9０-９]+)[\]］】)）]|第\s*([0-9０-９]+)\s*段|([0-9０-９]+)[.．、:：)）])\s*(?:\*\*\s*)?(?:[:：]\s*)?(.*)$/u.exec(line);
       if (table) {
@@ -263,7 +263,7 @@
   }
 
   function completedJsonRows(value) {
-    const rows = /\{\s*"(?:id|number|index)"\s*:\s*(?:\d+|"(?:\\.|[^"\\])*")\s*,(?:[^"{}]|"(?:\\.|[^"\\])*")*\}/g;
+    const rows = /\{\s*"(?:id|segment_id|segmentId|number|index)"\s*:\s*(?:\d+|"(?:\\.|[^"\\])*")\s*,(?:[^"{}]|"(?:\\.|[^"\\])*")*\}/g;
     const entries = [];
     for (const [row] of value.matchAll(rows)) {
       try { entries.push(JSON.parse(row)); } catch { /* Leave malformed rows for the next reply. */ }

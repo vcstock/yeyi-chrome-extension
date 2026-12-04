@@ -282,8 +282,7 @@
       const footer = document.createElement("footer");
       for (const [label, value, url] of [
         ["作者", credits.author],
-        ["来源", credits.source, location.href],
-        ["广告", "经济管理文库：研究报告、企业研究和论文资料", "https://hy.chnmc.com/"]
+        ["来源", credits.source, location.href]
       ]) {
         if (!value) continue;
         const line = document.createElement("p");

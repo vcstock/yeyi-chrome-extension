@@ -36,9 +36,11 @@
     '    <section id="web" class="web" aria-label="网页登录翻译" hidden>',
     '      <p id="web-progress"></p>',
     '      <div class="actions"><button id="prompt" type="button">复制提示词</button>',
-    '        <button id="website" type="button">打开 AI 网页</button></div>',
-    '      <label><span class="sr">AI 网页回复</span><textarea id="reply" placeholder="将 AI 网页的完整回复粘贴到这里"></textarea></label>',
+    '        <button id="website" type="button">打开 AI 网页</button>',
+    '        <button id="cancel" type="button">退出任务</button></div>',
+    '      <label><span class="sr">AI 网页回复</span><textarea id="reply" aria-describedby="web-progress web-reply-status" placeholder="将 AI 网页的完整回复粘贴到这里"></textarea></label>',
     '      <div class="actions"><button id="apply" class="primary" type="button">导入回复</button></div>',
+    '      <p id="web-reply-status" role="status" hidden></p>',
     '    </section>',
     '    <div class="content" id="content"></div>',
     '  </div>',
@@ -50,8 +52,9 @@
     '        <label><span class="caption">接入方式</span><select id="mode"><option value="api">API Key</option><option value="web">网页登录</option></select></label>',
     '      </div>',
     '      <label><span class="sr">给 AI 的翻译意见</span><textarea id="notes" maxlength="4000" placeholder="给 AI 的意见，例如把 equity 统一译成「股权」，将要点改成列表。"></textarea></label>',
-    '      <div class="actions"><label id="vision-label" class="visual" hidden><input id="vision" type="checkbox">翻译图片文字</label>',
-    '        <button id="cancel" type="button" hidden>取消</button>',
+    '      <label id="vision-label" class="visual" hidden><input id="vision" type="checkbox">翻译图片文字</label>',
+    '      <div class="composer-actions">',
+    '        <div class="sponsor">广告：<a href="https://hy.chnmc.com/" target="_blank" rel="noopener noreferrer">经济管理文库：研究报告、企业研究和论文资料</a></div>',
     '        <button id="revise" type="submit" class="primary">提交并重译</button></div>',
     '    </form>',
     '  </section>',
@@ -145,15 +148,15 @@
       "已提取原文。选择模型后点击「翻译」。" : "没有提取到可翻译的正文。");
   }
 
-  function render() {
-    const clone = rendered?.cloneNode(true);
+  function render(article = rendered, previews = imagePreviews) {
+    const clone = article?.cloneNode(true);
     if (!clone) return;
     for (const link of clone.querySelectorAll(":scope > footer a[href]")) {
       link.target = "_blank";
       link.rel = "noopener noreferrer";
     }
     for (const image of clone.querySelectorAll("img")) {
-      const original = imagePreviews.get(image.src);
+      const original = previews.get(image.src);
       if (original) {
         const canvas = original.cloneNode();
         canvas.setAttribute("role", "img");
@@ -182,14 +185,21 @@
   }
 
   function refresh() {
-    const hasContent = Boolean(source && (source.textContent.trim() || source.querySelector("img")));
-    $("translate").disabled = !hasContent || !preferencesLoaded || Boolean(job);
-    $("revise").disabled = $("translate").disabled || !$("notes").value.trim();
-    $("copy").disabled = !rendered || (!rendered.textContent.trim() && !rendered.querySelector("img"));
-    $("cancel").hidden = !job;
+    const ready = preferencesLoaded && Boolean(source && (source.textContent.trim() || source.querySelector("img")));
+    $("translate").disabled = !ready && !job;
+    $("revise").disabled = !ready || Boolean(job) || !$("notes").value.trim();
+    const hasDraft = job?.mode === "web" && job.translated.size > 0;
+    $("copy").disabled = hasDraft || !rendered || (!rendered.textContent.trim() && !rendered.querySelector("img"));
     $("web").hidden = job?.mode !== "web";
     const busy = Boolean(job);
     for (const input of [model, mode, language, vision, $("notes")]) input.disabled = busy;
+    updateAction();
+  }
+
+  function updateAction() {
+    const button = $("translate");
+    if (job?.mode === "web") button.textContent = $("reply").value.trim() ? "导入回复" : "继续翻译";
+    else button.textContent = job ? "取消翻译" : "翻译";
   }
 
   function toggle(show = !host.isConnected) {
@@ -283,9 +293,11 @@
 
   function stop(showMessage) {
     if (!job) return;
+    const hasDraft = job.mode === "web" && job.translated.size > 0;
     job.controller.abort();
     job = null;
-    refresh();
+    if (hasDraft) render();
+    else refresh();
     if (showMessage) status(displaysTranslation ? "已取消，已完成的译文仍可复制。" : "已取消翻译。");
   }
 
@@ -307,7 +319,7 @@
     $("body").scrollTop = 0;
     const summary = task.images ?
       " · " + pictures.updated + " 张图片已添加译文，" + (pictures.total - pictures.updated) + " 张保留原图" : "";
-    status("翻译完成" + summary + "。");
+    status("翻译完成" + summary + "。可以点击「复制 HTML」。");
   }
 
   function preparePrompt(task, batch) {
@@ -319,9 +331,10 @@
   }
 
   async function translateApi(task) {
-    const api = openApi(task.controller.signal);
-    const send = (prompt, image) => api.send(task.profileId, prompt, image);
+    let api;
     try {
+      api = openApi(task.controller.signal);
+      const send = (prompt, image) => api.send(task.profileId, prompt, image);
       for (const [index, batch] of task.batches.entries()) {
         if (!isCurrent(task)) return;
         status("正在翻译正文 " + (index + 1) + " / " + task.batches.length + " 批…", "working");
@@ -356,10 +369,12 @@
       if (isCurrent(task)) {
         job = null;
         refresh();
-        status(error.message || "翻译失败，请重试。", "error");
+        const message = /Extension context invalidated/i.test(error.message) ?
+          "扩展已更新。刷新原网页后可以重新翻译。" : error.message || "翻译失败，请重试。";
+        status(message, "error");
       }
     } finally {
-      api.disconnect();
+      api?.disconnect();
     }
   }
 
@@ -369,14 +384,24 @@
     task.webPending = pending;
     const progress = "第 " + (task.index + 1) + " / " + task.batches.length + " 批";
     const partial = pending.length < original.length;
-    $("web-progress").textContent = partial ?
-      progress + " · 已导入 " + (original.length - pending.length) + " 段，剩余 " + pending.length + " 段。复制补译提示词继续。" :
-      progress + " · " + pending.length + " 段。可导入 JSON 或带编号的译文。";
-    $("prompt").textContent = partial ? "复制补译提示词" : "复制提示词";
+    const imported = task.translated.size;
+    const tally = "已导入 " + imported + " / " + task.segments.length + " 段";
+    const ids = pending.map(segment => segment.id);
+    const range = partial || ids.length <= 4 ? ids.join("、") : ids[0] + "–" + ids.at(-1);
+    $("web-progress").textContent = progress + " · " + (partial ? "待补译 " : "待导入 ") + ids.length +
+      " 段（编号 " + range + "）。复制提示词，在 AI 网页发送，再粘贴回复导入。";
+    $("prompt").textContent = partial ? "复制补译提示词" : task.index ? "复制下一批提示词" : "复制提示词";
     $("reply").value = "";
+    $("reply").removeAttribute("aria-invalid");
+    const feedback = $("web-reply-status");
+    feedback.hidden = !imported;
+    feedback.dataset.kind = "success";
+    feedback.textContent = imported ? tally + "，译文已更新。" : "";
+    if (imported) render(task.article, new Map());
+    else refresh();
     $("body").scrollTop = 0;
-    status(partial ? "已保留已导入的译文，等待补译。" : "等待 AI 网页回复 · " + progress);
-    refresh();
+    const waiting = partial ? "等待补译" : "等待 AI 网页回复";
+    status((imported ? tally + " · " : "") + waiting + " · " + progress);
   }
 
   function importReply() {
@@ -388,19 +413,22 @@
       if (!raw.trim()) throw new Error("请先粘贴 AI 网页的回复。");
       if (raw.length > 160000) throw new Error("回复太长。请只复制当前批次的模型回复。");
       const entries = text.readWebReply(raw, batch);
-      for (const [id, entry] of entries) task.translated.set(id, entry);
-      if (entries.size < batch.length) {
-        showBatch(task);
-        return;
+      for (const segment of batch) {
+        const entry = entries.get(segment.id);
+        if (!entry) continue;
+        segment.apply(entry);
+        task.translated.set(segment.id, entry);
       }
-      task.index++;
+      if (entries.size === batch.length) task.index++;
       if (task.index < task.batches.length) showBatch(task);
-      else {
-        applyTranslations(task);
-        publish(task);
-      }
+      else publish(task);
     } catch (error) {
-      status(error.message, "error");
+      const feedback = $("web-reply-status");
+      feedback.textContent = error.message;
+      feedback.dataset.kind = "error";
+      feedback.hidden = false;
+      $("reply").setAttribute("aria-invalid", "true");
+      status("第 " + (task.index + 1) + " / " + task.batches.length + " 批导入失败。 " + error.message, "error");
     }
   }
 
@@ -441,7 +469,21 @@
     displaysTranslation ? "已复制译文 HTML。" : "已复制原文 HTML。"));
   $("close").addEventListener("click", () => toggle(false));
   $("cancel").addEventListener("click", () => stop(true));
-  $("translate").addEventListener("click", () => start());
+  $("translate").addEventListener("click", () => {
+    if (!job) {
+      start();
+    } else if (job.mode === "web") {
+      if ($("reply").value.trim()) importReply();
+      else if (isCurrent(job)) {
+        $("body").scrollTop = 0;
+        $("reply").focus({preventScroll: true});
+        status("第 " + (job.index + 1) + " / " + job.batches.length + " 批正在等待回复。复制本批提示词，在 AI 网页发送，再粘贴回复。");
+      }
+    } else {
+      stop(true);
+    }
+  });
+  $("reply").addEventListener("input", updateAction);
   $("notes").addEventListener("input", refresh);
   $("feedback").addEventListener("submit", event => { event.preventDefault(); start(true); });
   $("website").addEventListener("click", () => job && request("website", {profileId: job.profileId}).catch(error => status(error.message, "error")));
