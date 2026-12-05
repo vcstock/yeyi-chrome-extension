@@ -29,6 +29,7 @@
     '  </header>',
     '  <div class="controls">',
     '    <label><span class="sr">目标语言</span><select id="language"></select></label>',
+    '    <button id="extract" type="button" title="重新识别正文，或提取在原网页选中的内容">重新提取</button>',
     '    <button id="translate" class="primary" type="button">翻译</button>',
     '  </div>',
     '  <p id="status" class="status" role="status" aria-live="polite"></p>',
@@ -72,6 +73,7 @@
   let wide = false;
   let source;
   let sourceUrl;
+  let sourceIsSelection = false;
   let rendered;
   let job;
   let noteHistory = [];
@@ -129,23 +131,31 @@
     return location.href;
   }
 
-  function capture() {
-    sourceUrl = pageUrl();
+  function capture(range) {
     const size = host.dataset.size;
     delete host.dataset.size;
+    let article;
     try {
-      source = PageTranslatorExtract.extract();
+      article = PageTranslatorExtract.extract(range);
     } finally {
       if (size) host.dataset.size = size;
     }
+    const hasContent = article.textContent.trim() || article.querySelector("img");
+    if (range && !hasContent) {
+      status("选区里没有可提取的正文。请在原网页重新选择。", "error");
+      return;
+    }
+    source = article;
+    sourceUrl = pageUrl();
+    sourceIsSelection = Boolean(range);
     rendered = source;
     displaysTranslation = false;
     imagePreviews = new Map();
     stale = false;
     noteHistory = [];
     render();
-    status(source.textContent.trim() || source.querySelector("img") ?
-      "已提取原文。选择模型后点击「翻译」。" : "没有提取到可翻译的正文。");
+    if (hasContent) status(range ? "已提取网页选区，可以翻译或复制 HTML。" : "已提取原文。选择模型后点击「翻译」。");
+    else status("没有提取到正文。页面加载后可重新提取，也可以在原网页选中正文后再点「重新提取」。");
   }
 
   function render(article = rendered, previews = imagePreviews) {
@@ -187,6 +197,7 @@
   function refresh() {
     const ready = preferencesLoaded && Boolean(source && (source.textContent.trim() || source.querySelector("img")));
     $("translate").disabled = !ready && !job;
+    $("extract").disabled = Boolean(job);
     $("revise").disabled = !ready || Boolean(job) || !$("notes").value.trim();
     const hasDraft = job?.mode === "web" && job.translated.size > 0;
     $("copy").disabled = hasDraft || !rendered || (!rendered.textContent.trim() && !rendered.querySelector("img"));
@@ -438,7 +449,7 @@
 
   function start(revise = false) {
     if (job || !activeProfile()) return;
-    if (!source || sourceUrl !== pageUrl() || stale || !displaysTranslation) capture();
+    if (!source || sourceUrl !== pageUrl() || stale || (!displaysTranslation && !sourceIsSelection)) capture();
     const article = source.cloneNode(true);
     const segments = text.createSegments(article, mode.value === "web");
     const profile = activeProfile();
@@ -471,6 +482,14 @@
   });
   $("copy").addEventListener("click", () => rendered && copy(rendered.outerHTML,
     displaysTranslation ? "已复制译文 HTML。" : "已复制原文 HTML。"));
+  $("extract").addEventListener("mousedown", event => {
+    if (event.button === 0 && !document.getSelection()?.isCollapsed) event.preventDefault();
+  });
+  $("extract").addEventListener("click", () => {
+    const selection = document.getSelection();
+    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+    capture(range && document.body.contains(range.commonAncestorContainer) ? range : null);
+  });
   $("close").addEventListener("click", () => toggle(false));
   $("cancel").addEventListener("click", stop);
   $("translate").addEventListener("click", () => {
