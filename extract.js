@@ -2,7 +2,11 @@
   const drop = "script,style,link,meta,base,noscript,template,iframe,object,embed,canvas,svg,video,audio," +
     "nav,footer,form,button,input,textarea,select,dialog,menu,[hidden],[inert],[aria-hidden='true'],[role='search']," +
     "[role='navigation'],[role='banner'],[role='contentinfo'],[role='complementary'],[role='dialog']";
-  const noise = /(?:^|[\s_-])(?:ads?|advert(?:isement|ising)?|adslot|adserver|sponsored|sidebar|breadcrumb[s]?|social[-_]?share|share[-_]?(?:buttons|bar|tools)|cookie[-_]?(?:banner|notice|consent)|paywall|newsletter|(?:related|recommended)[-_]?(?:posts|articles|stories|content|products)?|recommendations|comments?|commentlist|promo|popup|pagination|masthead|site[-_]?header|site[-_]?footer)(?:$|[\s_-])/i;
+  const noise = /(?:^|[\s_-])(?:ads?|advert(?:isement|ising)?|adslot|adserver|sponsored|sidebar|breadcrumb[s]?|social[-_]?share|share[-_]?(?:buttons|bar|tools)|cookie[-_]?(?:banner|notice|consent)|newsletter|(?:related|recommended)[-_]?(?:posts|articles|stories|content|products)?|recommendations|trending[-_]?articles?|article[-_]?ratings?|comments?|commentlist|promo|popup|pagination|masthead|site[-_]?header|site[-_]?footer)(?:$|[\s_-])/i;
+  const paywall = /(?:^|[\s_-])paywall(?:$|[\s_-])/i;
+  const articleBody = "[itemprop~='articleBody'],[data-layer-region='article-body']";
+  const restricted = "[hidden],[inert],[aria-hidden='true'],[data-paywall-locked='true'],[data-paywall-state='locked'],[data-paywall-state='closed'],[data-access='restricted'],.paywall-locked,.paywall-active";
+  const gateOverlay = "#paywall-content,#paywall-overlay,.paywall-overlay,[data-testid='paywall-overlay'],[data-paywall-overlay]";
   const sharing = /(?:^|[\s_-])(?:share|sharing|social)(?:$|[\s]|[-_](?:bar|block|box|buttons?|container|controls?|dropdown|icons?|links?|menu|panel|share|sharing|toolbar|tools?|widget)(?:$|[\s_-]))|(?:^|[\s_-])(?:sharedaddy|addtoany|a2a|addthis|sharethis|bdshare)(?:$|[\s_-])/i;
   const shareLabel = /^(?:share(?: this (?:article|page|story|post))?(?:\s+(?:on|via|to)\s+.{1,35})?|copy link|social sharing|分享(?:文章|到|至|本文|此页)?(?:[：:]\s*.{0,35})?|分享到.{1,15}|转发(?:本文)?|复制链接)[\s:：!！]*$/i;
   const utilityLabel = /^(?:save (?:it|this article) for later|ai summary(?: by .{1,40})?|use .{1,50} to summarize (?:this|the) article|summarize (?:this )?article)[\s:：.!！]*$/i;
@@ -26,11 +30,30 @@
     return "";
   }
 
+  function visibleArticleWrapper(element) {
+    // Some sites use #paywall as the article wrapper even for fully visible articles.
+    if (element.id !== "paywall") return false;
+    const body = element.querySelector(articleBody);
+    if (!body?.getClientRects().length) return false;
+    for (const gate of document.querySelectorAll(gateOverlay)) {
+      const style = getComputedStyle(gate);
+      if (gate.getClientRects().length && style.visibility === "visible" && style.opacity !== "0") return false;
+    }
+    for (let node = body; node; node = node.parentElement) {
+      if (node.matches(restricted)) return false;
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" || style.contentVisibility === "hidden") return false;
+      if (["hidden", "clip"].includes(style.overflowY) && node.scrollHeight > node.clientHeight + 1) return false;
+    }
+    return true;
+  }
+
   function excluded(element) {
     if (element.matches(drop)) return true;
     const identifiers = [element.id, element.getAttribute("class")].join(" ").replace(/([a-z])([A-Z])/g, "$1-$2");
     if (noise.test(identifiers) || sharing.test(identifiers) ||
-        element.matches("[data-ad-slot],[data-ad-client],[data-testid='ad'],[data-share-url]")) return true;
+        element.matches("[data-ad-slot],[data-ad-client],[data-testid='ad'],[data-share-url],[data-module-category='StandalonePromo']")) return true;
+    if (paywall.test(identifiers) && !visibleArticleWrapper(element)) return true;
     if (shareLabel.test(element.getAttribute("aria-label")?.trim() || "") ||
         shareLabel.test(element.getAttribute("title")?.trim() || "")) return true;
     if (element.matches("a,div,p,span,h2,h3,aside") && element.textContent.length < 65 &&
@@ -50,7 +73,7 @@
 
   function contentRoot() {
     const candidates = [...document.querySelectorAll(
-      "article,main,[role='main'],[itemprop='articleBody'],#article-content,.article-content,.article-body,.post-content,.entry-content,.article__body"
+      "article,main,[role='main'],#article-content,.article-content,.article-body,.post-content,.entry-content,.article__body," + articleBody
     )].slice(0, 100);
     let best = document.body;
     let bestScore = 0;
@@ -67,11 +90,12 @@
         words += Math.max(0, length - linked * 0.75);
         paragraphs++;
       }
-      const article = candidate.tagName === "ARTICLE" || candidate.matches("[itemprop='articleBody'],.article-content,.article-body,.post-content,.entry-content,.article__body,#article-content");
+      const explicitBody = candidate.matches(articleBody);
+      const article = candidate.tagName === "ARTICLE" || candidate.matches(".article-content,.article-body,.post-content,.entry-content,.article__body,#article-content");
       const multipleArticles = candidate.querySelectorAll("article").length > 1;
       const text = candidate.innerText.trim().length;
       const score = (Math.min(words, 2000) + Math.min(160, paragraphs * 14) + Math.min(110, text / 4)) *
-        (article ? 1.26 : 1) * (multipleArticles ? 0.73 : 1);
+        (explicitBody ? 1.45 : article ? 1.26 : 1) * (multipleArticles ? 0.73 : 1);
       if (score > bestScore) {
         best = candidate;
         bestScore = score;
@@ -95,6 +119,28 @@
 
   function tidy(value) {
     return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  }
+
+  function removeMckinseyRecruitment(root, removals) {
+    const mckinsey = /(?:^|\.)mckinsey\.com$/i;
+    if (!mckinsey.test(location.hostname)) return;
+    const isJobsLink = link => mckinsey.test(link.hostname) && /^\/careers\/search-jobs\/?$/i.test(link.pathname);
+    const recruitment = /\bjoin us\b.{0,55}\bcareers?\b|加入我们\s*[，,。]?\s*(?:开启|开始)(?:您|你)?的职业生涯/i;
+    for (const link of root.querySelectorAll("a[href*='/careers/search-jobs']")) {
+      if (!isJobsLink(link) || !available(link, root)) continue;
+      let card;
+      for (let container = link.parentElement; container && container !== root; container = container.parentElement) {
+        // Stop at article content adjacent to the call to action.
+        if (container.matches("main,article,footer") || container.querySelector("li,figure,table,blockquote,article,main,footer") ||
+            Array.from(container.querySelectorAll("a[href]")).some(anchor => !isJobsLink(anchor)) ||
+            Array.from(container.querySelectorAll("p")).some(paragraph => tidy(paragraph.textContent) !== tidy(link.textContent))) break;
+        const headings = Array.from(container.querySelectorAll("h1,h2,h3,h4,h5,h6,[role='heading']"));
+        if (!headings.length) continue;
+        if (headings.some(heading => !recruitment.test(tidy(heading.innerText || heading.textContent)))) break;
+        card = container;
+      }
+      if (card) removals.add(card);
+    }
   }
 
   function structuredArticle() {
@@ -266,6 +312,7 @@
     const article = document.createElement("article");
     if (!root) return article;
     const credits = metadata(root);
+    removeMckinseyRecruitment(root, credits.removals);
     for (const node of root.childNodes) copy(node, article, credits.removals);
     if (!article.querySelector("h1")) {
       const outside = document.querySelector("main h1, [role='main'] h1, h1");
