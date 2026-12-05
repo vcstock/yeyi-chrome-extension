@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "页译 · AI 网页翻译",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "提取网页正文、AI 对照翻译、按意见重译，并复制干净的 HTML。",
   "minimum_chrome_version": "120",
   "permissions": ["activeTab", "scripting", "storage", "clipboardWrite"],

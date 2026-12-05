@@ -294,7 +294,7 @@
       if (single.size) return single;
     }
     if (!hasEntries) throw new Error("未找到可导入的译文。请复制完整的 JSON 回复，或使用「[编号]：译文」格式。");
-    throw new Error("这份回复的段落编号或内容与当前批次不匹配，请复制当前批次的 AI 回复。");
+    throw new Error("这份回复的段落编号或内容与本次提示词不匹配。请复制对应的 AI 回复。");
   }
 
   globalThis.PageTranslatorText = {createSegments, batches, prompt, parseJson, readReply, readWebReply};

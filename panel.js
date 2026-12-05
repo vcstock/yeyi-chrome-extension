@@ -37,7 +37,7 @@
     '      <p id="web-progress"></p>',
     '      <div class="actions"><button id="prompt" type="button">复制提示词</button>',
     '        <button id="website" type="button">打开 AI 网页</button>',
-    '        <button id="cancel" type="button">退出任务</button></div>',
+    '        <button id="cancel" type="button">取消翻译</button></div>',
     '      <label><span class="sr">AI 网页回复</span><textarea id="reply" aria-describedby="web-progress web-reply-status" placeholder="将 AI 网页的完整回复粘贴到这里"></textarea></label>',
     '      <div class="actions"><button id="apply" class="primary" type="button">导入回复</button></div>',
     '      <p id="web-reply-status" role="status" hidden></p>',
@@ -209,12 +209,12 @@
       document.documentElement.append(host);
       loadSettings().catch(error => status(error.message, "error"));
     } else {
-      stop(false);
+      stop();
       host.remove();
     }
   }
 
-  async function copy(value, label) {
+  async function copy(value, label, task) {
     try {
       let copied = false;
       if (navigator.clipboard?.writeText) {
@@ -235,9 +235,9 @@
         previous?.focus();
         if (!copied) throw new Error("复制失败。");
       }
-      status(label);
+      if (!task || isCurrent(task)) status(label);
     } catch {
-      status("无法写入剪贴板。请检查浏览器的剪贴板权限后重试。", "error");
+      if (!task || isCurrent(task)) status("无法写入剪贴板。请检查浏览器的剪贴板权限后重试。", "error");
     }
   }
 
@@ -285,20 +285,28 @@
   function isCurrent(task) {
     if (job !== task) return false;
     if (task.url === pageUrl()) return true;
-    stop(false);
+    stop();
     stale = true;
     status("原网页已变化。点击「翻译」提取当前页面。", "error");
     return false;
   }
 
-  function stop(showMessage) {
-    if (!job) return;
-    const hasDraft = job.mode === "web" && job.translated.size > 0;
-    job.controller.abort();
+  function stop() {
+    const task = job;
+    if (!task) return;
+    const imported = task.mode === "web" ? task.translated.size : 0;
     job = null;
-    if (hasDraft) render();
-    else refresh();
-    if (showMessage) status(displaysTranslation ? "已取消，已完成的译文仍可复制。" : "已取消翻译。");
+    task.controller.abort();
+    if (imported) {
+      rendered = task.article;
+      imagePreviews = new Map();
+      displaysTranslation = true;
+      render();
+      status("已取消翻译，保留已导入的 " + imported + " / " + task.segments.length + " 段。");
+    } else {
+      refresh();
+      status("已取消翻译。");
+    }
   }
 
   function withNote(note) {
@@ -335,9 +343,10 @@
     try {
       api = openApi(task.controller.signal);
       const send = (prompt, image) => api.send(task.profileId, prompt, image);
-      for (const [index, batch] of task.batches.entries()) {
+      const batches = text.batches(task.segments);
+      for (const [index, batch] of batches.entries()) {
         if (!isCurrent(task)) return;
-        status("正在翻译正文 " + (index + 1) + " / " + task.batches.length + " 批…", "working");
+        status("正在翻译正文 " + (index + 1) + " / " + batches.length + " 批…", "working");
         let entries;
         try { entries = text.readReply(await send(preparePrompt(task, batch)), batch); }
         catch (error) {
@@ -378,57 +387,52 @@
     }
   }
 
-  function showBatch(task) {
-    const original = task.batches[task.index];
-    const pending = original.filter(segment => !task.translated.has(segment.id));
+  function showWebReply(task) {
+    const pending = task.segments.filter(segment => !task.translated.has(segment.id));
     task.webPending = pending;
-    const progress = "第 " + (task.index + 1) + " / " + task.batches.length + " 批";
-    const partial = pending.length < original.length;
     const imported = task.translated.size;
     const tally = "已导入 " + imported + " / " + task.segments.length + " 段";
-    const ids = pending.map(segment => segment.id);
-    const range = partial || ids.length <= 4 ? ids.join("、") : ids[0] + "–" + ids.at(-1);
-    $("web-progress").textContent = progress + " · " + (partial ? "待补译 " : "待导入 ") + ids.length +
-      " 段（编号 " + range + "）。复制提示词，在 AI 网页发送，再粘贴回复导入。";
-    $("prompt").textContent = partial ? "复制补译提示词" : task.index ? "复制下一批提示词" : "复制提示词";
+    $("web-progress").textContent = tally + (imported ?
+      "，还差 " + pending.length + " 段。补译提示词只包含缺失的段落。" :
+      "。复制整篇提示词，在 AI 网页发送，再粘贴回复。");
+    $("prompt").textContent = imported ? "复制补译提示词" : "复制整篇提示词";
     $("reply").value = "";
     $("reply").removeAttribute("aria-invalid");
     const feedback = $("web-reply-status");
     feedback.hidden = !imported;
     feedback.dataset.kind = "success";
-    feedback.textContent = imported ? tally + "，译文已更新。" : "";
+    feedback.textContent = imported ? "已更新下方译文。" : "";
     if (imported) render(task.article, new Map());
     else refresh();
     $("body").scrollTop = 0;
-    const waiting = partial ? "等待补译" : "等待 AI 网页回复";
-    status((imported ? tally + " · " : "") + waiting + " · " + progress);
+    status(imported ? tally + "，等待补译。" : "等待 AI 网页回复。");
   }
 
   function importReply() {
     const task = job;
     if (task?.mode !== "web" || !isCurrent(task)) return;
-    const batch = task.webPending;
+    const pending = task.webPending;
     try {
       const raw = $("reply").value;
       if (!raw.trim()) throw new Error("请先粘贴 AI 网页的回复。");
-      if (raw.length > 160000) throw new Error("回复太长。请只复制当前批次的模型回复。");
-      const entries = text.readWebReply(raw, batch);
-      for (const segment of batch) {
+      const maxLength = pending.reduce((limit, segment) => limit + segment.text.length * 9 + 600, 160000);
+      if (raw.length > maxLength) throw new Error("回复太长。请只粘贴对应提示词的 AI 回复。");
+      const entries = text.readWebReply(raw, pending);
+      for (const segment of pending) {
         const entry = entries.get(segment.id);
         if (!entry) continue;
         segment.apply(entry);
         task.translated.set(segment.id, entry);
       }
-      if (entries.size === batch.length) task.index++;
-      if (task.index < task.batches.length) showBatch(task);
-      else publish(task);
+      if (task.translated.size === task.segments.length) publish(task);
+      else showWebReply(task);
     } catch (error) {
       const feedback = $("web-reply-status");
       feedback.textContent = error.message;
       feedback.dataset.kind = "error";
       feedback.hidden = false;
       $("reply").setAttribute("aria-invalid", "true");
-      status("第 " + (task.index + 1) + " / " + task.batches.length + " 批导入失败。 " + error.message, "error");
+      status("导入失败。 " + error.message, "error");
     }
   }
 
@@ -449,12 +453,12 @@
       url: sourceUrl, mode: mode.value, profileId: profile.id, language: language.value,
       title: article.querySelector("h1")?.textContent || document.title, note, history,
       instructions: history.join("\n"), images, article, segments,
-      batches: text.batches(segments), translated: new Map(), index: 0, controller: new AbortController()
+      translated: new Map(), controller: new AbortController()
     };
     job = task;
     persist();
     refresh();
-    if (task.mode === "web") showBatch(task);
+    if (task.mode === "web") showWebReply(task);
     else translateApi(task);
   }
 
@@ -468,7 +472,7 @@
   $("copy").addEventListener("click", () => rendered && copy(rendered.outerHTML,
     displaysTranslation ? "已复制译文 HTML。" : "已复制原文 HTML。"));
   $("close").addEventListener("click", () => toggle(false));
-  $("cancel").addEventListener("click", () => stop(true));
+  $("cancel").addEventListener("click", stop);
   $("translate").addEventListener("click", () => {
     if (!job) {
       start();
@@ -477,10 +481,10 @@
       else if (isCurrent(job)) {
         $("body").scrollTop = 0;
         $("reply").focus({preventScroll: true});
-        status("第 " + (job.index + 1) + " / " + job.batches.length + " 批正在等待回复。复制本批提示词，在 AI 网页发送，再粘贴回复。");
+        status("正在等待回复。复制" + (job.translated.size ? "补译" : "整篇") + "提示词，在 AI 网页发送，再粘贴回复。");
       }
     } else {
-      stop(true);
+      stop();
     }
   });
   $("reply").addEventListener("input", updateAction);
@@ -488,7 +492,10 @@
   $("feedback").addEventListener("submit", event => { event.preventDefault(); start(true); });
   $("website").addEventListener("click", () => job && request("website", {profileId: job.profileId}).catch(error => status(error.message, "error")));
   $("prompt").addEventListener("click", () => {
-    if (job?.mode === "web" && isCurrent(job)) copy(preparePrompt(job, job.webPending), "已复制本批提示词。");
+    const task = job;
+    if (task?.mode === "web" && isCurrent(task)) {
+      copy(preparePrompt(task, task.webPending), task.translated.size ? "已复制补译提示词。" : "已复制整篇提示词。", task);
+    }
   });
   $("apply").addEventListener("click", importReply);
   language.addEventListener("change", persist);
@@ -501,7 +508,7 @@
   shadow.addEventListener("keydown", event => {
     if (event.key === "Escape" && !event.defaultPrevented) toggle(false);
   });
-  window.addEventListener("pagehide", () => stop(false));
+  window.addEventListener("pagehide", stop);
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.channel !== channel || sender.id !== chrome.runtime.id) return;
